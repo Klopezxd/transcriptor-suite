@@ -28,22 +28,46 @@ def get_ui_enhancements_js() -> str:
 
 MODAL_OPEN_JS = """(...args) => {
     const updateModalCenter = () => {
+        if (typeof window.__centerAdminModal === 'function') {
+            window.__centerAdminModal();
+            return;
+        }
         const overlay = document.querySelector('.modal-overlay');
         const dialog = document.querySelector('.modal-dialog');
         if (!overlay || !dialog) return;
         const applyCenter = (centerY, centerX) => {
-            dialog.style.setProperty('--visible-center-y', `${Math.round(centerY)}px`);
-            dialog.style.setProperty('top', `${Math.round(centerY)}px`, 'important');
-            dialog.style.setProperty('left', `${Math.round(centerX)}px`, 'important');
+            const roundedY = `${Math.round(centerY)}px`;
+            const roundedX = `${Math.round(centerX)}px`;
+            document.documentElement.style.setProperty('--visible-center-y', roundedY);
+            document.documentElement.style.setProperty('--visible-center-x', roundedX);
+            dialog.style.setProperty('--visible-center-y', roundedY);
+            dialog.style.setProperty('--visible-center-x', roundedX);
+            dialog.style.setProperty('top', roundedY, 'important');
+            dialog.style.setProperty('left', roundedX, 'important');
             dialog.style.setProperty('transform', 'translate(-50%, -50%)', 'important');
         };
         const vh = window.visualViewport ? window.visualViewport.height : window.innerHeight;
         const vw = window.visualViewport ? window.visualViewport.width : window.innerWidth;
         const offsetTop = window.visualViewport ? window.visualViewport.offsetTop : 0;
         const offsetLeft = window.visualViewport ? window.visualViewport.offsetLeft : 0;
-        applyCenter(offsetTop + vh / 2, offsetLeft + vw / 2);
-
-        if ('IntersectionObserver' in window) {
+        if (window.parentIFrame && typeof window.parentIFrame.getPageInfo === 'function') {
+            const fallbackH = Math.min(vh || 720, 720);
+            applyCenter(offsetTop + fallbackH / 2, offsetLeft + vw / 2);
+            window.parentIFrame.getPageInfo((info) => {
+                if (!info || !info.clientHeight) return;
+                const docH = document.documentElement ? document.documentElement.scrollHeight : vh;
+                const iframeTop = (info.offsetTop || 0) - (info.scrollTop || 0);
+                const visTop = Math.max(0, -iframeTop);
+                const visBottom = Math.min(docH, info.clientHeight - iframeTop);
+                if (visBottom > visTop) {
+                    applyCenter(visTop + (visBottom - visTop) / 2, offsetLeft + vw / 2);
+                }
+            });
+            return;
+        }
+        if (window.self !== window.top && 'IntersectionObserver' in window) {
+            const fallbackH = Math.min(vh || 720, 720);
+            applyCenter(offsetTop + fallbackH / 2, offsetLeft + vw / 2);
             const io = new IntersectionObserver((entries) => {
                 for (const entry of entries) {
                     if (entry.intersectionRect && entry.intersectionRect.height > 0) {
@@ -54,14 +78,17 @@ MODAL_OPEN_JS = """(...args) => {
                 }
                 io.disconnect();
             }, { root: null });
-            io.observe(document.documentElement);
+            io.observe(overlay);
+            return;
         }
+        applyCenter(offsetTop + vh / 2, offsetLeft + vw / 2);
     };
 
     const overlay = document.querySelector('.modal-overlay');
     if (overlay) overlay.classList.remove('hide');
     updateModalCenter();
     setTimeout(updateModalCenter, 30);
+    setTimeout(updateModalCenter, 180);
 
     if (!window.__transcriptorModalListeners) {
         window.__transcriptorModalListeners = true;

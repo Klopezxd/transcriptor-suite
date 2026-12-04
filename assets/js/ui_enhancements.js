@@ -81,6 +81,160 @@
 
             // 2. Responsividad en tiempo real al cambiar entre monitores (ej. 24" <-> 16" laptop) sin recargar
             let lastParentVh = 0;
+            let lastParentPageInfo = null;
+            let modalScrollWatchId = null;
+
+            const isModalVisible = (overlay) => {
+                if (!overlay) return false;
+                if (overlay.classList.contains('hide') || overlay.classList.contains('hidden')) return false;
+                if (overlay.style && overlay.style.display === 'none') return false;
+                if (overlay.hasAttribute('hidden')) return false;
+                return true;
+            };
+
+            const applyModalCenterCoords = (centerY, centerX, visTop = 0, visHeight = 0) => {
+                const overlay = document.querySelector('.modal-overlay');
+                const dialog = document.querySelector('.modal-dialog');
+                if (!overlay || !dialog || !isModalVisible(overlay)) return;
+
+                const effectiveVisHeight = visHeight > 0
+                    ? visHeight
+                    : (window.visualViewport ? window.visualViewport.height : window.innerHeight);
+                const dialogH = dialog.offsetHeight || 0;
+                let finalY = centerY;
+                if (effectiveVisHeight > 0 && dialogH > 0) {
+                    const halfH = dialogH / 2;
+                    const minY = visTop + halfH + 12;
+                    const maxY = visTop + effectiveVisHeight - halfH - 12;
+                    if (maxY >= minY) {
+                        finalY = Math.max(minY, Math.min(maxY, finalY));
+                    } else {
+                        finalY = visTop + effectiveVisHeight / 2;
+                    }
+                }
+
+                const roundedY = `${Math.round(finalY)}px`;
+                const roundedX = `${Math.round(centerX)}px`;
+                const roundedVh = effectiveVisHeight > 0 ? `${Math.round(effectiveVisHeight)}px` : '';
+
+                document.documentElement.style.setProperty('--visible-center-y', roundedY);
+                document.documentElement.style.setProperty('--visible-center-x', roundedX);
+                if (roundedVh) {
+                    document.documentElement.style.setProperty('--visible-vh', roundedVh);
+                }
+
+                dialog.style.setProperty('--visible-center-y', roundedY);
+                dialog.style.setProperty('--visible-center-x', roundedX);
+                dialog.style.setProperty('top', roundedY, 'important');
+                dialog.style.setProperty('left', roundedX, 'important');
+                dialog.style.setProperty('transform', 'translate(-50%, -50%)', 'important');
+            };
+
+            const applyModalCenterFromPageInfo = (info) => {
+                if (!info || !info.clientHeight) return false;
+                const docH = Math.max(
+                    document.documentElement ? document.documentElement.scrollHeight : 0,
+                    document.body ? document.body.scrollHeight : 0,
+                    window.innerHeight || 0
+                );
+                const docW = Math.max(
+                    document.documentElement ? document.documentElement.clientWidth : 0,
+                    window.innerWidth || 0
+                );
+                const iframeTop = (info.offsetTop || 0) - (info.scrollTop || 0);
+                const iframeLeft = (info.offsetLeft || 0) - (info.scrollLeft || 0);
+                const visTop = Math.max(0, -iframeTop);
+                const visBottom = Math.min(docH, info.clientHeight - iframeTop);
+                const visLeft = Math.max(0, -iframeLeft);
+                const visRight = Math.min(docW, (info.clientWidth || docW) - iframeLeft);
+
+                if (visBottom <= visTop) return false;
+                const visHeight = visBottom - visTop;
+                const cy = visTop + visHeight / 2;
+                const cx = visRight > visLeft ? (visLeft + (visRight - visLeft) / 2) : (docW / 2);
+                applyModalCenterCoords(cy, cx, visTop, visHeight);
+                return true;
+            };
+
+            const stopModalScrollWatcher = () => {
+                if (modalScrollWatchId !== null) {
+                    clearInterval(modalScrollWatchId);
+                    modalScrollWatchId = null;
+                }
+            };
+
+            const startModalScrollWatcher = () => {
+                if (modalScrollWatchId !== null) return;
+                if (!(window.parentIFrame && typeof window.parentIFrame.getPageInfo === 'function')) return;
+                modalScrollWatchId = setInterval(() => {
+                    const overlay = document.querySelector('.modal-overlay');
+                    if (!isModalVisible(overlay)) {
+                        stopModalScrollWatcher();
+                        return;
+                    }
+                    window.parentIFrame.getPageInfo((info) => {
+                        if (!info || !info.clientHeight) return;
+                        lastParentPageInfo = info;
+                        applyModalCenterFromPageInfo(info);
+                    });
+                }, 250);
+            };
+
+            const centerAdminModal = () => {
+                const overlay = document.querySelector('.modal-overlay');
+                const dialog = document.querySelector('.modal-dialog');
+                if (!overlay || !dialog || !isModalVisible(overlay)) {
+                    stopModalScrollWatcher();
+                    return;
+                }
+
+                const vh = window.visualViewport ? window.visualViewport.height : window.innerHeight;
+                const vw = window.visualViewport ? window.visualViewport.width : window.innerWidth;
+                const offsetTop = window.visualViewport ? window.visualViewport.offsetTop : 0;
+                const offsetLeft = window.visualViewport ? window.visualViewport.offsetLeft : 0;
+
+                if (window.parentIFrame && typeof window.parentIFrame.getPageInfo === 'function') {
+                    if (lastParentPageInfo) {
+                        applyModalCenterFromPageInfo(lastParentPageInfo);
+                    } else {
+                        const fallbackH = Math.min(vh || 720, 720);
+                        applyModalCenterCoords(offsetTop + fallbackH / 2, offsetLeft + vw / 2, offsetTop, fallbackH);
+                    }
+                    window.parentIFrame.getPageInfo((info) => {
+                        if (!info || !info.clientHeight) return;
+                        lastParentPageInfo = info;
+                        applyModalCenterFromPageInfo(info);
+                    });
+                    startModalScrollWatcher();
+                    return;
+                }
+
+                if (window.self !== window.top && 'IntersectionObserver' in window) {
+                    const fallbackH = Math.min(vh || 720, 720);
+                    applyModalCenterCoords(offsetTop + fallbackH / 2, offsetLeft + vw / 2, offsetTop, fallbackH);
+                    const io = new IntersectionObserver((entries) => {
+                        for (const entry of entries) {
+                            if (entry.intersectionRect && entry.intersectionRect.height > 0) {
+                                const rect = entry.intersectionRect;
+                                applyModalCenterCoords(
+                                    rect.top + rect.height / 2,
+                                    rect.left + rect.width / 2,
+                                    rect.top,
+                                    rect.height
+                                );
+                            }
+                        }
+                        io.disconnect();
+                    }, { root: null });
+                    io.observe(overlay);
+                    return;
+                }
+
+                applyModalCenterCoords(offsetTop + vh / 2, offsetLeft + vw / 2, offsetTop, vh);
+            };
+
+            window.__centerAdminModal = centerAdminModal;
+
             const syncViewport = () => {
                 const vh = window.visualViewport ? window.visualViewport.height : window.innerHeight;
                 const vw = window.visualViewport ? window.visualViewport.width : window.innerWidth;
@@ -165,6 +319,7 @@
                 if (window.parentIFrame && typeof window.parentIFrame.getPageInfo === 'function') {
                     window.parentIFrame.getPageInfo((info) => {
                         if (!info || !info.clientHeight) return;
+                        lastParentPageInfo = info;
                         const topOffset = Math.max(0, info.offsetTop || 0);
                         const targetH = Math.max(460, info.clientHeight - topOffset);
                         if (Math.abs(targetH - lastParentVh) > 2) {
@@ -172,6 +327,7 @@
                             document.documentElement.style.setProperty('--app-vh', `${Math.round(targetH)}px`);
                         }
                         syncIframeSize();
+                        centerAdminModal();
                     });
                 }
             };
@@ -255,11 +411,13 @@
                     hookParentIframe();
                     updateAdminMode();
                     syncIframeSize();
+                    centerAdminModal();
                 });
                 if (resizeTimer) clearTimeout(resizeTimer);
                 resizeTimer = setTimeout(() => {
                     requestParentPageInfo();
                     syncIframeSize();
+                    centerAdminModal();
                 }, 120);
             };
 
@@ -268,6 +426,29 @@
                 window.visualViewport.addEventListener('resize', onViewportChange, { passive: true });
             }
             window.addEventListener('orientationchange', onViewportChange, { passive: true });
+
+            // Observer reactivo para el modal de autenticación (re-centra cuando Gradio cambia visibilidad o mensajes)
+            const attachModalObserver = () => {
+                const modalOverlay = document.querySelector('.modal-overlay');
+                if (!modalOverlay || modalOverlay.__transcriptorModalObserverAttached || !('MutationObserver' in window)) return;
+                modalOverlay.__transcriptorModalObserverAttached = true;
+                let modalMoRaf = 0;
+                const modalMo = new MutationObserver(() => {
+                    if (modalMoRaf) return;
+                    modalMoRaf = requestAnimationFrame(() => {
+                        modalMoRaf = 0;
+                        centerAdminModal();
+                    });
+                });
+                modalMo.observe(modalOverlay, {
+                    childList: true,
+                    subtree: true,
+                    attributes: true,
+                    attributeFilter: ['class', 'style', 'hidden']
+                });
+            };
+            attachModalObserver();
+            setTimeout(attachModalObserver, 400);
 
             // Observer reactivo para la columna izquierda (modo admin)
             let colMoRaf = 0;
@@ -334,6 +515,7 @@
             let uploadGenerationId = 0;
             let uploadSessionToken = 0;
             let currentUploadTotalBytes = 0;
+            let lastFileStatusStats = null;
 
             window.__abortOptimization = () => {
                 abortCurrentOptimization = true;
@@ -637,6 +819,7 @@
             };
 
             const updateFileStatusStrip = (zone, stats) => {
+                lastFileStatusStats = stats && stats.processed ? stats : null;
                 const strip = document.querySelector('.file-status-strip');
                 if (!strip) return;
 
@@ -680,15 +863,24 @@
                         textSpan,
                     ]);
                 } else if (stats.directUpload) {
+                    const msg = isUploadingFiles
+                        ? `Subiendo ${stats.count} archivo(s) al servidor · Extracción nativa al completar`
+                        : `${stats.count} archivo(s) listos · Extracción nativa en servidor`;
                     setStatusStripNodes(strip, 'is-server', [
                         makeSpan('status-pill server', `⚡ Subida directa (${stats.origMb})`),
-                        makeSpan('status-text', `${stats.count} archivo(s) listos · Extracción nativa en servidor`),
+                        makeSpan('status-text', msg),
                     ]);
                 } else {
                     setStatusStripNodes(strip, 'is-server', [
                         makeSpan('status-pill server', `⚡ Subida directa (${stats.origMb})`),
                         makeSpan('status-text', 'Extracción de audio en servidor'),
                     ]);
+                }
+            };
+
+            const refreshFileStatusStrip = () => {
+                if (lastFileStatusStats) {
+                    updateFileStatusStrip(null, lastFileStatusStats);
                 }
             };
 
@@ -901,6 +1093,7 @@
                     if (hasPreview && !isGradioUploading && !isExtractingAudio && activeUploadCount === 0) {
                         isUploadingFiles = false;
                         hideUploadOverlay();
+                        refreshFileStatusStrip();
                         checkAndExecuteQueue();
                     }
                 });
@@ -925,6 +1118,7 @@
                 currentUploadTotalBytes = totalBytes;
                 const mb = formatBytes(totalBytes);
                 if (optStats && optStats.processed) {
+                    updateFileStatusStrip(zone, optStats);
                     showUploadOverlay(zone, optStats);
                 } else {
                     const stats = { count: files.length, mb, anyAudio };
@@ -938,6 +1132,7 @@
                     if (!isExtractingAudio && activeUploadCount === 0 && !hasGradioUpload) {
                         isUploadingFiles = false;
                         hideUploadOverlay();
+                        refreshFileStatusStrip();
                         checkAndExecuteQueue();
                     }
                 }, 2500);
@@ -1098,6 +1293,7 @@
                     if (activeUploadCount === 0 && !isExtractingAudio) {
                         isUploadingFiles = false;
                         hideUploadOverlay();
+                        refreshFileStatusStrip();
                         if (!immediate) checkAndExecuteQueue();
                     }
                 };
@@ -1334,6 +1530,7 @@
                     isUploadingFiles = false;
                     activeUploadCount = 0;
                     currentUploadTotalBytes = 0;
+                    lastFileStatusStats = null;
                     document.documentElement.style.setProperty('--upload-progress-width', '0%');
                     hideUploadOverlay();
                     updateQueueButtonVisual();
