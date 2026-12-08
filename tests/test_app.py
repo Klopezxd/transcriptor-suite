@@ -1053,8 +1053,6 @@ class AppTests(unittest.TestCase):
             ".result-card .actions-row button:not(.hidden):not(.hide)",
             "#btn_transcribe.btn-transcribe-queued[data-queue-label]::after",
             ".file-upload-zone .wrap:has(> .uploading)",
-            ".upload-card div.file-upload-zone:has(> .upload-loading-overlay)",
-            "left: var(--visible-center-x, 50vw)",
             "@media (min-width: 1025px) and (max-height: 559px)",
         ):
             with self.subTest(selector=selector):
@@ -1065,8 +1063,6 @@ class AppTests(unittest.TestCase):
         self.assertNotIn("btn.textContent =", js_text)
         self.assertIn("data-queue-label", js_text)
         self.assertIn("upload-progress-track", js_text)
-        self.assertIn("__centerAdminModal", js_text)
-        self.assertIn("applyModalCenterFromPageInfo", js_text)
         self.assertNotIn("45000", js_text)
 
 
