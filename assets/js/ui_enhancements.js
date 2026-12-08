@@ -454,8 +454,12 @@
             let colMoRaf = 0;
             const leftCol = document.querySelector('.left-column');
             if (leftCol && 'MutationObserver' in window) {
-                const colMo = new MutationObserver(() => {
-                    if (colMoRaf) return;
+                const colMo = new MutationObserver((mutations) => {
+                    const hasRelevantMutation = mutations.some((m) => {
+                        const t = m.target;
+                        return !(t && t.closest && t.closest('.upload-loading-overlay, .file-status-strip'));
+                    });
+                    if (!hasRelevantMutation || colMoRaf) return;
                     colMoRaf = requestAnimationFrame(() => {
                         colMoRaf = 0;
                         updateAdminMode();
@@ -516,6 +520,7 @@
             let uploadSessionToken = 0;
             let currentUploadTotalBytes = 0;
             let lastFileStatusStats = null;
+            let progressSyncRaf = 0;
 
             window.__abortOptimization = () => {
                 abortCurrentOptimization = true;
@@ -1030,6 +1035,7 @@
 
                 body.appendChild(spinner);
                 body.appendChild(info);
+                overlay.__lastProgressKey = '';
                 overlay.replaceChildren(body);
                 syncUploadProgressUI();
             };
@@ -1045,32 +1051,63 @@
                 const rawWidth = document.documentElement.style.getPropertyValue('--upload-progress-width') || '0%';
                 const pct = Math.max(0, Math.min(100, parseFloat(rawWidth) || 0));
 
+                let nextMode = 'determinate';
+                let nextWidth = '';
+                let nextLabel = '';
+
                 if (pct <= 0.1) {
-                    track.classList.add('is-indeterminate');
-                    fill.style.removeProperty('width');
-                    label.textContent = currentUploadTotalBytes > 0
+                    nextMode = 'indeterminate';
+                    nextLabel = currentUploadTotalBytes > 0
                         ? `0% · ${formatBytes(currentUploadTotalBytes)}`
                         : '0% · Iniciando...';
-                    return;
+                } else if (pct >= 99.9) {
+                    nextWidth = '100.0%';
+                    nextLabel = '100% · Finalizando...';
+                } else {
+                    const steppedPct = Math.round(pct * 2) / 2;
+                    nextWidth = `${steppedPct.toFixed(1)}%`;
+                    if (currentUploadTotalBytes > 0) {
+                        const uploadedBytes = (pct / 100) * currentUploadTotalBytes;
+                        nextLabel = `${Math.round(pct)}% · ${formatBytes(uploadedBytes)} / ${formatBytes(currentUploadTotalBytes)}`;
+                    } else {
+                        nextLabel = `${Math.round(pct)}%`;
+                    }
                 }
 
-                track.classList.remove('is-indeterminate');
-                fill.style.width = `${pct.toFixed(1)}%`;
-                if (pct >= 99.9) {
-                    label.textContent = '100% · Finalizando...';
-                } else if (currentUploadTotalBytes > 0) {
-                    const uploadedBytes = (pct / 100) * currentUploadTotalBytes;
-                    label.textContent = `${Math.round(pct)}% · ${formatBytes(uploadedBytes)} / ${formatBytes(currentUploadTotalBytes)}`;
+                const nextKey = `${nextMode}|${nextWidth}|${nextLabel}`;
+                if (overlay.__lastProgressKey === nextKey) return;
+                overlay.__lastProgressKey = nextKey;
+
+                if (nextMode === 'indeterminate') {
+                    if (!track.classList.contains('is-indeterminate')) {
+                        track.classList.add('is-indeterminate');
+                    }
+                    if (fill.style.width) {
+                        fill.style.removeProperty('width');
+                    }
                 } else {
-                    label.textContent = `${Math.round(pct)}%`;
+                    if (track.classList.contains('is-indeterminate')) {
+                        track.classList.remove('is-indeterminate');
+                    }
+                    if (fill.style.width !== nextWidth) {
+                        fill.style.width = nextWidth;
+                    }
+                }
+
+                if (label.textContent !== nextLabel) {
+                    label.textContent = nextLabel;
                 }
             };
 
             if ('MutationObserver' in window && !window.__transcriptorProgressObserver) {
                 window.__transcriptorProgressObserver = new MutationObserver(() => {
-                    if (isUploadingFiles) {
-                        syncUploadProgressUI();
-                    }
+                    if (!isUploadingFiles || progressSyncRaf) return;
+                    progressSyncRaf = requestAnimationFrame(() => {
+                        progressSyncRaf = 0;
+                        if (isUploadingFiles) {
+                            syncUploadProgressUI();
+                        }
+                    });
                 });
                 window.__transcriptorProgressObserver.observe(document.documentElement, {
                     attributes: true,
@@ -1079,6 +1116,10 @@
             }
 
             const hideUploadOverlay = () => {
+                if (progressSyncRaf) {
+                    cancelAnimationFrame(progressSyncRaf);
+                    progressSyncRaf = 0;
+                }
                 document.querySelectorAll('.upload-loading-overlay').forEach((el) => el.remove());
             };
 
@@ -1087,15 +1128,26 @@
                 const zone = document.querySelector('.file-upload-zone, .upload-card');
                 if (!zone || zone.__transcriptorObserverAttached) return;
                 zone.__transcriptorObserverAttached = true;
-                const mo = new MutationObserver(() => {
-                    const isGradioUploading = !!zone.querySelector('.uploading');
-                    const hasPreview = zone.querySelector('.file-preview-holder, table.file-preview, [data-testid="file-preview"], .icon-button-wrapper, .filename, table');
-                    if (hasPreview && !isGradioUploading && !isExtractingAudio && activeUploadCount === 0) {
-                        isUploadingFiles = false;
-                        hideUploadOverlay();
-                        refreshFileStatusStrip();
-                        checkAndExecuteQueue();
-                    }
+                let uploadZoneMoRaf = 0;
+                const mo = new MutationObserver((mutations) => {
+                    if (isExtractingAudio || activeUploadCount > 0) return;
+                    const hasNonOverlayMutation = mutations.some((m) => {
+                        const t = m.target;
+                        return !(t && t.closest && t.closest('.upload-loading-overlay'));
+                    });
+                    if (!hasNonOverlayMutation || uploadZoneMoRaf) return;
+                    uploadZoneMoRaf = requestAnimationFrame(() => {
+                        uploadZoneMoRaf = 0;
+                        if (isExtractingAudio || activeUploadCount > 0) return;
+                        const isGradioUploading = !!zone.querySelector('.uploading');
+                        const hasPreview = zone.querySelector('.file-preview-holder, table.file-preview, [data-testid="file-preview"], .icon-button-wrapper, .filename, table');
+                        if (hasPreview && !isGradioUploading) {
+                            isUploadingFiles = false;
+                            hideUploadOverlay();
+                            refreshFileStatusStrip();
+                            checkAndExecuteQueue();
+                        }
+                    });
                 });
                 mo.observe(zone, { childList: true, subtree: true });
             };
